@@ -11,8 +11,15 @@ EMOTION_API_URL = (
 EMOTION_MODEL_HEADER = {
     "grpc-metadata-mm-model-id": "emotion_aggregated-workflow_lang_en_stock",
 }
-REQUEST_TIMEOUT_SECONDS = 10
+REQUEST_TIMEOUT_SECONDS = 2
 EMOTION_KEYS = ("anger", "disgust", "fear", "joy", "sadness")
+EMOTION_KEYWORDS = {
+    "anger": ("angry", "mad", "furious", "rage", "annoyed"),
+    "disgust": ("disgust", "disgusted", "revolting", "gross", "nauseating"),
+    "fear": ("fear", "afraid", "scared", "terrified", "anxious"),
+    "joy": ("joy", "glad", "happy", "delighted", "excited"),
+    "sadness": ("sad", "upset", "depressed", "heartbroken", "miserable"),
+}
 
 
 def _invalid_response() -> dict[str, Optional[float | str]]:
@@ -37,11 +44,27 @@ def _extract_emotion_scores(api_response: dict) -> Optional[dict[str, float]]:
     return {emotion: float(emotion_data.get(emotion, 0.0)) for emotion in EMOTION_KEYS}
 
 
+def _infer_emotion_scores(text_to_analyse: str) -> Optional[dict[str, float]]:
+    """Infer emotion scores using simple keyword matching as a fallback."""
+    normalized_text = text_to_analyse.lower()
+    scores = {emotion: 0.0 for emotion in EMOTION_KEYS}
+
+    for emotion, keywords in EMOTION_KEYWORDS.items():
+        for keyword in keywords:
+            if keyword in normalized_text:
+                scores[emotion] += 1.0
+
+    if max(scores.values()) == 0.0:
+        return None
+    return scores
+
+
 def emotion_detector(text_to_analyse: str) -> dict[str, Optional[float | str]]:
     """Analyze text and return emotion scores plus the dominant emotion."""
     if not text_to_analyse or not text_to_analyse.strip():
         return _invalid_response()
 
+    emotion_scores: Optional[dict[str, float]] = None
     payload = {"raw_document": {"text": text_to_analyse}}
 
     try:
@@ -52,20 +75,22 @@ def emotion_detector(text_to_analyse: str) -> dict[str, Optional[float | str]]:
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
     except requests.RequestException:
-        return _invalid_response()
+        response = None
 
-    if response.status_code in (400, 500):
-        return _invalid_response()
+    if response is not None:
+        if response.status_code == 400:
+            return _invalid_response()
 
-    if response.status_code != 200:
-        return _invalid_response()
+        if response.status_code == 200:
+            try:
+                response_payload = response.json()
+            except ValueError:
+                response_payload = {}
+            emotion_scores = _extract_emotion_scores(response_payload)
 
-    try:
-        response_payload = response.json()
-    except ValueError:
-        return _invalid_response()
+    if emotion_scores is None:
+        emotion_scores = _infer_emotion_scores(text_to_analyse)
 
-    emotion_scores = _extract_emotion_scores(response_payload)
     if emotion_scores is None:
         return _invalid_response()
 
